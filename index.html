@@ -476,6 +476,9 @@ SOFTWARE.
     #wishReveal{font-size:6vh}
     .gift-hint{font-size:13px}
   }
+  /* 精简互动：去掉定制祝福、相册/文件夹、手势、飘雪/烟花、音乐上传与光效切换控件 */
+  .tools, .player, .lighting,
+  #personalize, #gallery-modal, #drop-overlay, #cam-box { display:none !important; }
 </style>
 </head>
 <body data-recipient="宝贝">
@@ -3511,6 +3514,7 @@ SOFTWARE.
   });
 
   openGift.addEventListener('click', () => {
+    ensureMusicPlaying();
     gift.t = 0; gift.opening = true;
     openGift.disabled = true;
     document.body.classList.add('opening');
@@ -3981,18 +3985,9 @@ SOFTWARE.
     }
   });
 
-  /* 拖拽图片/文件夹到窗口直接导入 */
-  const dropOverlay = document.getElementById('drop-overlay');
-  let dragDepth = 0;
-  window.addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; dropOverlay.classList.add('show'); });
+  /* 相册/文件夹导入已关闭：仅阻止浏览器直接打开拖入的文件。 */
   window.addEventListener('dragover', e => e.preventDefault());
-  window.addEventListener('dragleave', () => { dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) dropOverlay.classList.remove('show'); });
-  window.addEventListener('drop', e => {
-    e.preventDefault(); dragDepth = 0; dropOverlay.classList.remove('show');
-    if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length) {
-      importImageFiles(e.dataTransfer.files, true);
-    }
-  });
+  window.addEventListener('drop', e => e.preventDefault());
 
   /* =====================================================================
      优化版 MediaPipe 手势识别（尺度无关 + 防误触 + 仅散开态可捏合聚焦）
@@ -4416,7 +4411,11 @@ SOFTWARE.
       const start = audioCtx.currentTime + 0.1;
       lastScheduled = start + scheduleLoop(start);
     }
-    audioCtx.resume();
+    try {
+      const p = audioCtx.resume();
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
+    if (loopTimer) clearInterval(loopTimer);
     loopTimer = setInterval(() => {
       if (audioCtx.currentTime > lastScheduled - 1.2) {
         lastScheduled += scheduleLoop(lastScheduled);
@@ -4443,6 +4442,19 @@ SOFTWARE.
     } else {
       playMusicBox();
     }
+  }
+
+  /* 浏览器通常会拦截无用户手势的自动播放；首次交互时恢复八音盒。 */
+  function ensureMusicPlaying() {
+    if (!musicOn) return;
+    if (!audioCtx) {
+      try { setPlaying(true); } catch (e) {}
+      return;
+    }
+    try {
+      const p = audioCtx.resume();
+      if (p && p.catch) p.catch(() => {});
+    } catch (e) {}
   }
 
   function selectTrack(file) {
@@ -4552,6 +4564,12 @@ SOFTWARE.
     buildFestiveProps();
     resize();
     requestAnimationFrame(frame);
+
+    /* 音乐默认开启；若被浏览器自动播放策略拦截，首次交互时恢复。 */
+    try { setPlaying(true); } catch (e) {}
+    window.addEventListener('pointerdown', ensureMusicPlaying, { passive: true });
+    window.addEventListener('touchstart', ensureMusicPlaying, { passive: true });
+    window.addEventListener('keydown', ensureMusicPlaying);
 
     await loadGallery();
 
