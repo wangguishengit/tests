@@ -3462,6 +3462,21 @@ SOFTWARE.
     nameInput.select();
   });
   document.getElementById('closePersonal').addEventListener('click', () => nameDialog.close());
+
+  /* 导出离线贺卡时只收集当前已加载的用户照片；画布重编码会去掉 EXIF 等元数据。 */
+  function collectUserPhotosForCard() {
+    return photos
+      .filter(p => !p.isDefault && p.canvas)
+      .map((p, i) => {
+        try {
+          return { name: '照片 ' + (i + 1), data: p.canvas.toDataURL('image/jpeg', 0.82) };
+        } catch (e) {
+          return null;
+        }
+      })
+      .filter(Boolean);
+  }
+
   document.getElementById('wishForm').addEventListener('submit', e => {
     e.preventDefault();
     const name = nameInput.value.trim();
@@ -3469,14 +3484,27 @@ SOFTWARE.
     document.body.dataset.recipient = name;
     if (photos.some(p => p.isDefault)) ensureMinReservedFrames();
     if (e.submitter.id === 'downloadGift') {
-      const cardBody = giftPage.querySelector('body');
+      const cardDoc = giftPage.cloneNode(true);
+      const cardBody = cardDoc.querySelector('body');
       cardBody.dataset.recipient = name;
       cardBody.setAttribute('data-card', '');
+      /* 照片只写进这个本地下载的 HTML，不会上传到服务器或仓库。 */
+      cardDoc.querySelectorAll('#cardPhotos').forEach(el => el.remove());
+      const embedded = collectUserPhotosForCard();
+      if (embedded.length) {
+        const holder = cardDoc.createElement('script');
+        holder.type = 'application/json';
+        holder.id = 'cardPhotos';
+        holder.textContent = JSON.stringify(embedded).replace(/</g, '\\u003c');
+        cardDoc.querySelector('head').appendChild(holder);
+      }
+      const html = '<!DOCTYPE html>\n' + cardDoc.outerHTML;
+      const url = URL.createObjectURL(new Blob([html], { type: 'text/html;charset=utf-8' }));
       const link = document.createElement('a');
-      link.href = 'data:text/html;charset=utf-8,' + encodeURIComponent('<!DOCTYPE html>\n'+giftPage.outerHTML);
+      link.href = url;
       link.download = '圣诞快乐，' + name + '.html';
       link.click();
-
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
     }
     nameDialog.close();
     showGift();
@@ -4340,6 +4368,9 @@ SOFTWARE.
   const localMusic = document.getElementById('localMusic');
   const trackTitle = document.getElementById('trackTitle');
   const BEAT = 0.40;
+  // 默认八音盒的原始增益是 0.85，实测峰值仅约 0.14，明显偏小；
+  // 提升到 4.7 后与导出的 jingle-bells-music-box.mp3（峰值 0.8）响度基本一致。
+  const MUSIC_BOX_GAIN = 4.7;
   const MELODY = [
     [64,1],[64,1],[64,1],[0,1],[64,1],[64,1],[64,1],[0,1],
     [64,1],[67,1],[60,1],[62,1],[64,2.4],[0,0.6],
@@ -4380,7 +4411,7 @@ SOFTWARE.
       const AC = window.AudioContext || window.webkitAudioContext;
       audioCtx = new AC();
       master = audioCtx.createGain();
-      master.gain.value = 0.85;
+      master.gain.value = MUSIC_BOX_GAIN;
       master.connect(audioCtx.destination);
       const start = audioCtx.currentTime + 0.1;
       lastScheduled = start + scheduleLoop(start);
@@ -4464,9 +4495,32 @@ SOFTWARE.
     resizeTimer = setTimeout(resize, 120);
   });
 
+  function readEmbeddedCardPhotos() {
+    const holder = document.getElementById('cardPhotos');
+    if (!holder) return [];
+    try {
+      const list = JSON.parse(holder.textContent || '[]');
+      if (!Array.isArray(list)) return [];
+      return list
+        .filter(item => item && typeof item.data === 'string' && item.data.startsWith('data:image/'))
+        .slice(0, 120);
+    } catch (e) {
+      return [];
+    }
+  }
+
   async function loadGallery() {
-    // 独立贺卡不读取本机目录或同一浏览器里保存过的私人相册。
+    // 独立贺卡：优先读取随文件内嵌的照片，未内嵌时回退默认插画；
+    // 同时仍不读取本机目录或同一浏览器里保存过的私人相册。
     if (document.body.hasAttribute('data-card')) {
+      const embedded = readEmbeddedCardPhotos();
+      if (embedded.length) {
+        for (const item of embedded) {
+          await addPhotoFromSource(item.data, item.name || '照片', null, false);
+        }
+        ensureMinReservedFrames();
+        return;
+      }
       createDefaultCards();
       return;
     }
